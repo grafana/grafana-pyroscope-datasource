@@ -579,12 +579,7 @@
   "instructions": [
     {
       "tags": [
-        "llm"
-      ],
-      "msg": "Provision this plugin with type grafana-pyroscope-datasource. phlare is its legacy alias."
-    },
-    {
-      "tags": [
+        "llm",
         "auth"
       ],
       "msg": "Select only the credentials required by the Pyroscope endpoint. Supported authentication methods are: No Authentication (default for open or local Pyroscope instances, or when authenticating solely via custom headers or mutual TLS), Basic authentication (set basicAuth to true with basicAuthUser and secureJsonData.basicAuthPassword; for Grafana Cloud Profiles, use the numeric instance ID and an access policy token with profiles:read scope), and Forward OAuth Identity (set jsonData.oauthPassThru to true to forward the signed-in user’s OAuth tokens with no stored secret). Custom HTTP headers (such as Authorization: Bearer <TOKEN> or X-Scope-OrgID) and mutual TLS (tlsAuth with tlsClientCert and tlsClientKey) can be configured independently of the selected authentication method."
