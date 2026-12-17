@@ -3,14 +3,13 @@ import * as React from 'react';
 
 import { CoreApp, type GrafanaTheme2, type SelectableValue } from '@grafana/data';
 import { config } from '@grafana/runtime';
-import { useStyles2, RadioButtonGroup, MultiSelect, Input, InlineSwitch } from '@grafana/ui';
+import { useStyles2, RadioButtonGroup, MultiSelect, Input, InlineSwitch, Stack } from '@grafana/ui';
 
 import type { HeatmapQueryType } from '../dataquery';
 import { type Query } from '../types';
 
 import { EditorField } from './EditorField';
 import { QueryOptionGroup } from './QueryOptionGroup';
-import { Stack } from './Stack';
 
 export interface Props {
   query: Query;
@@ -95,7 +94,7 @@ export function QueryOptions({ query, onQueryChange, app, labels }: Props) {
   }
 
   return (
-    <Stack gap={0} direction="column">
+    <Stack gap={0} direction="column" wrap>
       <QueryOptionGroup title="Options" collapsedInfo={collapsedInfo}>
         <div className={styles.body}>
           <EditorField label={'Query Type'}>
