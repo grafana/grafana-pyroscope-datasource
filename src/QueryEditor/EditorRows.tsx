@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { Stack } from './Stack';
+import { Stack } from '@grafana/ui';
 
 interface EditorRowsProps {
   children: React.ReactNode;
@@ -8,7 +8,7 @@ interface EditorRowsProps {
 
 export const EditorRows = ({ children }: EditorRowsProps) => {
   return (
-    <Stack gap={0.5} direction="column">
+    <Stack gap={0.5} direction="column" wrap>
       {children}
     </Stack>
   );

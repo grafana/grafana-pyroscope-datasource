@@ -2,9 +2,7 @@ import { css } from '@emotion/css';
 import * as React from 'react';
 
 import { type GrafanaTheme2 } from '@grafana/data';
-import { useStyles2 } from '@grafana/ui';
-
-import { Stack } from './Stack';
+import { Stack, useStyles2 } from '@grafana/ui';
 
 interface EditorRowProps {
   children: React.ReactNode;
@@ -16,7 +14,7 @@ export const EditorRow = ({ children, stackProps }: EditorRowProps) => {
 
   return (
     <div className={styles.root}>
-      <Stack gap={2} {...stackProps}>
+      <Stack gap={2} wrap {...stackProps}>
         {children}
       </Stack>
     </div>
