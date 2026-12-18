@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { CoreApp, PluginType } from '@grafana/data';
@@ -8,7 +8,12 @@ import { PyroscopeDataSource } from '../datasource';
 import { mockFetchPyroscopeDatasourceSettings } from '../mocks';
 import { type ProfileTypeMessage, type Query } from '../types';
 
+import { LabelsEditor } from './LabelsEditor';
 import { type Props, QueryEditor } from './QueryEditor';
+
+jest.mock('./LabelsEditor', () => ({
+  LabelsEditor: jest.fn(jest.requireActual('./LabelsEditor').LabelsEditor),
+}));
 
 // Neither selector input carries an `id`, which is what keeps them in step with every
 // other field in the editor, so there is no label to query them by.
@@ -96,6 +101,87 @@ describe('QueryEditor', () => {
     await waitFor(() => {
       expect(screen.getByDisplayValue('process_cpu-cpu')).toBeDefined();
     });
+  });
+
+  it('only publishes the latest selector edit across rerenders', async () => {
+    const editor = jest.mocked(LabelsEditor);
+    const original = editor.getMockImplementation()!;
+    editor.mockImplementation(({ value, onChange }) => (
+      <input aria-label="Label selector" value={value} onChange={(event) => onChange(event.target.value)} />
+    ));
+    jest.useFakeTimers();
+    try {
+      const onChange = jest.fn();
+      const props: Props = {
+        query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
+        datasource: setupDs(),
+        onChange,
+        onRunQuery: jest.fn(),
+        app: CoreApp.Explore,
+      };
+      const { rerender } = render(<QueryEditor {...props} />);
+      const input = screen.getByRole('textbox', { name: 'Label selector' });
+
+      fireEvent.change(input, { target: { value: '{container}' } });
+      act(() => jest.advanceTimersByTime(100));
+      const updatedQuery = { ...props.query, maxNodes: 2000 };
+      rerender(<QueryEditor {...props} query={updatedQuery} />);
+      fireEvent.change(input, { target: { value: '{conta}' } });
+
+      await act(async () => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(onChange).not.toHaveBeenCalled();
+
+      act(() => jest.advanceTimersByTime(100));
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith({ ...updatedQuery, labelSelector: '{conta}' });
+    } finally {
+      jest.useRealTimers();
+      editor.mockImplementation(original);
+    }
+  });
+
+  it('discards pending edits when an external selector replaces the draft', async () => {
+    jest.useFakeTimers();
+    try {
+      const props = {
+        query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
+        datasource: setupDs(),
+        onChange: jest.fn(),
+        onRunQuery: jest.fn(),
+        app: CoreApp.Explore,
+      };
+      const { rerender } = render(<QueryEditor {...props} />);
+      const calls = jest.mocked(LabelsEditor).mock.calls;
+      calls[calls.length - 1][0].onChange('{draft}');
+      rerender(<QueryEditor {...props} query={{ ...props.query, labelSelector: '{env="prod"}' }} />);
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+      });
+      expect(props.onChange).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores label names returned for an older selector', async () => {
+    const datasource = setupDs();
+    let finishFirst!: (labels: string[]) => void;
+    jest.mocked(datasource.getLabelNames).mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        finishFirst = resolve;
+      })
+    );
+    const props = { datasource, onChange: jest.fn(), onRunQuery: jest.fn(), app: CoreApp.Explore };
+    const { rerender } = render(<QueryEditor {...props} query={baseQuery} />);
+    rerender(<QueryEditor {...props} query={{ ...baseQuery, labelSelector: '{env="prod"}' }} />);
+    const calls = jest.mocked(LabelsEditor).mock.calls;
+    await waitFor(() => expect(calls[calls.length - 1][0].labels).toEqual(['label_one']));
+    await act(async () => {
+      finishFirst(['obsolete']);
+    });
+    expect(calls[calls.length - 1][0].labels).toEqual(['label_one']);
   });
 
   it('should render without error if empty profileTypes', async () => {

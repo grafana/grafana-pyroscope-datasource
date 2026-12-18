@@ -1,6 +1,7 @@
 import deepEqual from 'fast-deep-equal';
 import { debounce } from 'lodash';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useLatest } from 'react-use';
 
 import { type CoreApp, type QueryEditorProps, type TimeRange } from '@grafana/data';
 import { LoadingPlaceholder } from '@grafana/ui';
@@ -21,12 +22,13 @@ const labelSelectorRegex = /((?:"(?:\\.|[^\\"])*"|[a-zA-Z_][a-zA-Z0-9_]*))\s*=\s
 export function QueryEditor(props: Props) {
   const { onChange, onRunQuery, datasource, query, range, app } = props;
 
+  const onLabelSelectorChange = useLabelSelector(query, onChange);
+
   function handleRunQuery(value: string) {
+    onLabelSelectorChange.cancel();
     onChange({ ...query, labelSelector: value });
     onRunQuery();
   }
-
-  const onLabelSelectorChange = useLabelSelector(query, onChange);
 
   const profileTypes = useProfileTypes(datasource, range);
   const { labels, getLabelValues } = useLabels(range, datasource, query);
@@ -136,9 +138,10 @@ function useLabels(range: TimeRange | undefined, datasource: PyroscopeDataSource
     return `{${labels.join(',')}}`;
   };
 
-  const [labels, setLabels] = useState(() => ['']);
+  const [labels, setLabels] = useState<string[]>([]);
 
   useEffect(() => {
+    let active = true;
     const fetchData = async () => {
       const labels = await datasource.getLabelNames(
         createSelector(query.labelSelector, query.profileTypeId, ''),
@@ -146,10 +149,19 @@ function useLabels(range: TimeRange | undefined, datasource: PyroscopeDataSource
         unpreciseRange.to
       );
 
-      setLabels(labels);
+      if (active) {
+        setLabels(labels);
+      }
     };
-    fetchData();
-  }, [query, unpreciseRange.from, unpreciseRange.to, datasource, setLabels]);
+    fetchData().catch(() => {
+      if (active) {
+        setLabels([]);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [query.labelSelector, query.profileTypeId, unpreciseRange.from, unpreciseRange.to, datasource]);
 
   // Create a function with range and query already baked in, so we don't have to send those everywhere
   const getLabelValues = useCallback(
@@ -164,24 +176,18 @@ function useLabels(range: TimeRange | undefined, datasource: PyroscopeDataSource
 }
 
 function useLabelSelector(query: Query, onChange: (value: Query) => void) {
-  // Need to reference the query as otherwise when the label selector is changed, only the initial value
-  // of the query is passed into the LabelsEditor (onChange) which renders the CodeEditor for monaco.
-  // The above needs to have a ref to the query so it can get the latest value.
-  const queryRef = useRef(query);
-  queryRef.current = query;
+  const queryRef = useLatest(query);
+  const onChangeRef = useLatest(onChange);
 
-  const onChangeDebounced = debounce((value: string) => {
-    if (onChange) {
-      onChange({ ...queryRef.current, labelSelector: value });
-    }
-  }, 200);
-
-  const onLabelSelectorChange = useCallback(
-    (value: string) => {
-      onChangeDebounced(value);
-    },
-    [onChangeDebounced]
+  // Keep one timer across renders so an older edit can't be pushed back into Monaco
+  // while a newer edit is pending, replacing the buffer and moving the caret.
+  const onChangeDebounced = useMemo(
+    () => debounce((value: string) => onChangeRef.current({ ...queryRef.current, labelSelector: value }), 200),
+    [onChangeRef, queryRef]
   );
 
-  return onLabelSelectorChange;
+  // A replacement selector supersedes any local draft. Keep edits across unrelated option changes.
+  useLayoutEffect(() => () => onChangeDebounced.cancel(), [onChangeDebounced, query.labelSelector]);
+
+  return onChangeDebounced;
 }
