@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { type ComponentProps, useEffect } from 'react';
+import { useLatest } from 'react-use';
 
 import { CoreApp, PluginType } from '@grafana/data';
 import { selectors } from '@grafana/e2e-selectors';
@@ -103,29 +105,33 @@ describe('QueryEditor', () => {
     });
   });
 
-  it('only publishes the latest selector edit across rerenders', async () => {
+  it('never writes a stale selector back into the editor across rerenders', async () => {
     const editor = jest.mocked(LabelsEditor);
     const original = editor.getMockImplementation()!;
-    editor.mockImplementation(({ value, onChange }) => (
-      <input aria-label="Label selector" value={value} onChange={(event) => onChange(event.target.value)} />
-    ));
+    editor.mockImplementation(SyncingLabelsEditor);
     jest.useFakeTimers();
     try {
-      const onChange = jest.fn();
-      const props: Props = {
+      editorModel.text = '';
+      editorModel.writes = [];
+      const initial: Props = {
         query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
         datasource: setupDs(),
-        onChange,
+        onChange: jest.fn(),
         onRunQuery: jest.fn(),
         app: CoreApp.Explore,
       };
-      const { rerender } = render(<QueryEditor {...props} />);
+      let latest = initial.query;
+      const onChange = jest.fn((query: Query) => {
+        latest = query;
+        show(query);
+      });
+      const { rerender } = render(<QueryEditor {...initial} onChange={onChange} />);
+      const show = (query: Query) => rerender(<QueryEditor {...initial} query={query} onChange={onChange} />);
       const input = screen.getByRole('textbox', { name: 'Label selector' });
 
       fireEvent.change(input, { target: { value: '{container}' } });
       act(() => jest.advanceTimersByTime(100));
-      const updatedQuery = { ...props.query, maxNodes: 2000 };
-      rerender(<QueryEditor {...props} query={updatedQuery} />);
+      show({ ...latest, maxNodes: 2000 });
       fireEvent.change(input, { target: { value: '{conta}' } });
 
       await act(async () => {
@@ -133,12 +139,86 @@ describe('QueryEditor', () => {
       });
       expect(onChange).not.toHaveBeenCalled();
 
-      act(() => jest.advanceTimersByTime(100));
+      await act(async () => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(editorModel.writes).toEqual([]);
       expect(onChange).toHaveBeenCalledTimes(1);
-      expect(onChange).toHaveBeenCalledWith({ ...updatedQuery, labelSelector: '{conta}' });
+      expect(latest).toEqual({ ...initial.query, maxNodes: 2000, labelSelector: '{conta}' });
     } finally {
       jest.useRealTimers();
       editor.mockImplementation(original);
+    }
+  });
+
+  it('keeps a pending selector edit across an unrelated option change', async () => {
+    jest.useFakeTimers();
+    try {
+      const props = {
+        query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
+        datasource: setupDs(),
+        onChange: jest.fn(),
+        onRunQuery: jest.fn(),
+        app: CoreApp.Explore,
+      };
+      const { rerender } = render(<QueryEditor {...props} />);
+      const calls = jest.mocked(LabelsEditor).mock.calls;
+      calls[calls.length - 1][0].onChange('{draft}');
+      const updatedQuery = { ...props.query, maxNodes: 2000 };
+      rerender(<QueryEditor {...props} query={updatedQuery} />);
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+      });
+      expect(props.onChange).toHaveBeenCalledTimes(1);
+      expect(props.onChange).toHaveBeenCalledWith({ ...updatedQuery, labelSelector: '{draft}' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('publishes the selector once when the query is run with Shift+Enter', async () => {
+    jest.useFakeTimers();
+    try {
+      const props = {
+        query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
+        datasource: setupDs(),
+        onChange: jest.fn(),
+        onRunQuery: jest.fn(),
+        app: CoreApp.Explore,
+      };
+      render(<QueryEditor {...props} />);
+      const calls = jest.mocked(LabelsEditor).mock.calls;
+      calls[calls.length - 1][0].onChange('{draft}');
+      act(() => calls[calls.length - 1][0].onRunQuery('{draft}'));
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+      });
+      expect(props.onChange).toHaveBeenCalledTimes(1);
+      expect(props.onChange).toHaveBeenCalledWith({ ...props.query, labelSelector: '{draft}' });
+      expect(props.onRunQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('drops a pending selector edit when the editor unmounts', async () => {
+    jest.useFakeTimers();
+    try {
+      const props = {
+        query: { ...baseQuery, profileIdSelector: [], spanSelector: [], traceIdSelector: [] },
+        datasource: setupDs(),
+        onChange: jest.fn(),
+        onRunQuery: jest.fn(),
+        app: CoreApp.Explore,
+      };
+      const { unmount } = render(<QueryEditor {...props} />);
+      const calls = jest.mocked(LabelsEditor).mock.calls;
+      calls[calls.length - 1][0].onChange('{draft}');
+      unmount();
+      act(() => jest.advanceTimersByTime(250));
+      expect(props.onChange).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
     }
   });
 
@@ -331,6 +411,29 @@ async function openOptions() {
   const options = screen.getByText(/Options/);
   expect(options).toBeDefined();
   await userEvent.click(options);
+}
+
+const editorModel = { text: '', writes: [] as string[] };
+
+function SyncingLabelsEditor({ value, onChange }: ComponentProps<typeof LabelsEditor>) {
+  const onChangeRef = useLatest(onChange);
+  useEffect(() => {
+    if (value !== editorModel.text) {
+      editorModel.text = value;
+      editorModel.writes.push(value);
+      onChangeRef.current(value);
+    }
+  }, [value, onChangeRef]);
+  return (
+    <input
+      aria-label="Label selector"
+      defaultValue={value}
+      onChange={(event) => {
+        editorModel.text = event.target.value;
+        onChangeRef.current(event.target.value);
+      }}
+    />
+  );
 }
 
 function setupDs() {
