@@ -13,10 +13,9 @@ import { EditorRows } from './EditorRows';
 import { LabelsEditor } from './LabelsEditor';
 import { ProfileTypesCascader, useProfileTypes } from './ProfileTypesCascader';
 import { QueryOptions } from './QueryOptions';
+import { completeMatchers } from './selector';
 
 export type Props = QueryEditorProps<PyroscopeDataSource, Query, PyroscopeDataSourceOptions>;
-
-const labelSelectorRegex = /((?:"(?:\\.|[^\\"])*"|[a-zA-Z_][a-zA-Z0-9_]*))\s*=\s*("[^"]*")/g;
 
 export function QueryEditor(props: Props) {
   const { onChange, onRunQuery, datasource, query, range, app } = props;
@@ -116,23 +115,9 @@ function useLabels(range: TimeRange | undefined, datasource: PyroscopeDataSource
     from: Math.floor((range?.from.valueOf() || 0) / 10000) * 10000,
   };
 
-  // Transforms user input into a valid label selector including the profile type.
-  // It can optionally remove a label, used to support editing existing label values.
+  // Only send complete matchers to Pyroscope, excluding the label being edited.
   const createSelector = (rawInput: string, profileTypeId: string, labelToRemove: string): string => {
-    let labels: string[] = [`__profile_type__=\"${profileTypeId}\"`];
-    let match;
-    while ((match = labelSelectorRegex.exec(rawInput)) !== null) {
-      if (match[1] && match[2]) {
-        let labelName = match[1];
-        if (labelName.startsWith('"') && labelName.endsWith('"')) {
-          labelName = labelName.slice(1, -1).replace(/\\(.)/g, '$1');
-        }
-        if (labelName === labelToRemove) {
-          continue;
-        }
-        labels.push(`${match[1]}=${match[2]}`);
-      }
-    }
+    const labels = [`__profile_type__=${JSON.stringify(profileTypeId)}`, ...completeMatchers(rawInput, labelToRemove)];
     return `{${labels.join(',')}}`;
   };
 

@@ -1,8 +1,73 @@
 import { type monacoTypes, type Monaco } from '@grafana/ui';
 
 import { CompletionProvider } from './autocomplete';
+import { completeMatchers } from './selector';
 
 describe('CompletionProvider', () => {
+  it.each([
+    ['{env=~"backend-.*|gra┃"}', 'grafana.api', String.raw`{env=~"backend-.*|grafana\\.api"}`],
+    ['{env!~"py┃|api"}', 'pyroscope', '{env!~"pyroscope|api"}'],
+    ['{env=~"(api|py┃)-.*"}', 'pyroscope', '{env=~"(api|pyroscope)-.*"}'],
+    ['{env=~"a|┃|b"}', 'x+y(z)', String.raw`{env=~"a|x\\+y\\(z\\)|b"}`],
+    ['{env=~"[a|b]|┃"}', 'foo|bar', String.raw`{env=~"[a|b]|foo\\|bar"}`],
+    [String.raw`{env=~"a\\|b┃|c"}`, 'prod', '{env=~"prod|c"}'],
+    [String.raw`{env=~"a\\|b|┃"}`, 'a"b\\c', String.raw`{env=~"a\\|b|a\"b\\\\c"}`],
+    ['{env="a|b┃"}', 'x+y.z', '{env="x+y.z"}'],
+    ['{env != "|"}', 'prod', '{env != "prod"}'],
+    ['{env =~ "|"}', 'a.b', String.raw`{env =~ "a\\.b"}`],
+    ['{env!~|}', 'prod', '{env!~"prod"}'],
+    ['{env = |}', 'a"b', String.raw`{env = "a\"b"}`],
+    ['{env="prod/ea|st",other="ok"}', 'prod/east2', '{env="prod/east2",other="ok"}'],
+    ['{env="|"}', 'a"b\\c\n', String.raw`{env="a\"b\\c\n"}`],
+    ['{"k8s|"}', 'k8s.namespace', '{"k8s.namespace"}'],
+    ['{"k8s.na|me"="foo"}', 'k8s.namespace', '{"k8s.namespace"="foo"}'],
+    ['{env="a,}b", next="|"}', 'prod', '{env="a,}b", next="prod"}'],
+  ])('replaces the complete token at %s', async (input, label, expected) => {
+    const marker = input.includes('┃') ? '┃' : '|';
+    const text = input.replace(marker, '');
+    const { provider, model } = setup(text, input.indexOf(marker), [label], async () => [label]);
+    const { suggestions } = await provider.provideCompletionItems(model, {} as monacoTypes.Position);
+    const { insertText, range } = suggestions[0];
+    if (!('startColumn' in range)) {
+      throw new Error('Expected a single replacement range');
+    }
+    expect(text.slice(0, range.startColumn - 1) + insertText + text.slice(range.endColumn - 1)).toBe(expected);
+  });
+
+  it.each(['api.*┃', '[a|┃b]', 'foo(bar)┃', 'a|^prod┃$', String.raw`\\d┃+`, String.raw`\\Qfoo|┃bar\\E`])(
+    'does not overwrite the regex pattern %s',
+    async (pattern) => {
+      const input = `{env=~"${pattern}"}`;
+      const { provider, model } = setup(input.replace('┃', ''), input.indexOf('┃'), [], async () => ['prod']);
+      expect(await provider.provideCompletionItems(model, {} as monacoTypes.Position)).toEqual({ suggestions: [] });
+    }
+  );
+
+  it.each([
+    ['{env=~"a|"}', 1],
+    ['{env="a|"}', 0],
+    [String.raw`{env=~"a\\|"}`, 0],
+  ] as const)('only triggers on a regex alternative delimiter in %s', async (text, count) => {
+    const { provider, model } = setup(text, text.indexOf('|') + 1, [], async () => ['prod']);
+    expect(provider.triggerCharacters).toContain('|');
+    const result = await provider.provideCompletionItems(model, {} as monacoTypes.Position, {
+      triggerCharacter: '|',
+      triggerKind: 1,
+    });
+    expect(result.suggestions).toHaveLength(count);
+  });
+
+  it('preserves complete matchers, operators and escapes when scoping suggestions', () => {
+    expect(
+      Array.from(
+        completeMatchers(
+          String.raw`{env != "a,}\"b", app =~ "prod.*", host!~"test", partial=, "k8s.name"="x"}`,
+          'k8s.name'
+        )
+      )
+    ).toEqual([String.raw`env!="a,}\"b"`, 'app=~"prod.*"', 'host!~"test"']);
+  });
+
   it('suggests labels', async () => {
     const { provider, model } = setup('{}', 1, defaultLabels);
     const result = await provider.provideCompletionItems(model, {} as monacoTypes.Position);
@@ -11,24 +76,29 @@ describe('CompletionProvider', () => {
     ]);
   });
 
-  it('suggests label names with quotes', async () => {
-    const { provider, model } = setup('{foo=}', 6, defaultLabels);
+  it('suggests quoted label values before the closing brace', async () => {
+    const { provider, model } = setup('{foo=}', 5, defaultLabels);
     const result = await provider.provideCompletionItems(model, {} as monacoTypes.Position);
     expect((result! as monacoTypes.languages.CompletionList).suggestions).toEqual([
       expect.objectContaining({ label: 'bar', insertText: '"bar"' }),
     ]);
   });
 
-  it('suggests label names without quotes', async () => {
-    const { provider, model } = setup('{foo="}', 7, defaultLabels);
+  it('suggests label values inside quotes', async () => {
+    const { provider, model } = setup('{foo=""}', 6, defaultLabels);
     const result = await provider.provideCompletionItems(model, {} as monacoTypes.Position);
     expect((result! as monacoTypes.languages.CompletionList).suggestions).toEqual([
       expect.objectContaining({ label: 'bar', insertText: 'bar' }),
     ]);
   });
 
+  it('suggests nothing after the closing brace', async () => {
+    const { provider, model } = setup('{foo=}', 6, defaultLabels);
+    expect(await provider.provideCompletionItems(model, {} as monacoTypes.Position)).toEqual({ suggestions: [] });
+  });
+
   it('suggests nothing without labels', async () => {
-    const { provider, model } = setup('{foo="}', 7, []);
+    const { provider, model } = setup('{foo=""}', 6, []);
     const result = await provider.provideCompletionItems(model, {} as monacoTypes.Position);
     expect((result! as monacoTypes.languages.CompletionList).suggestions).toEqual([]);
   });
@@ -167,8 +237,8 @@ function setup(
   const model = makeModel(value, offset);
   provider.monaco = {
     Range: {
-      fromPositions() {
-        return null;
+      fromPositions(start: monacoTypes.Position, end: monacoTypes.Position) {
+        return { startColumn: start.column, endColumn: end.column };
       },
     },
     languages: {
@@ -190,8 +260,8 @@ function setup(
 function makeModel(value: string, offset: number) {
   return {
     id: 'test_monaco',
-    getWordAtPosition() {
-      return null;
+    getPositionAt(index: number) {
+      return { lineNumber: 1, column: index + 1 };
     },
     getOffsetAt() {
       return offset;
